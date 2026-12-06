@@ -125,6 +125,15 @@ fun SettingsScreen(
                     onCheckedChange = viewModel::setAirMouseGameMode
                 )
             }
+            if (viewModel.isAbsoluteModeAvailable()) {
+                CardDivider()
+                ToggleSettingRow(
+                    title = "Absolute laser-pointer mode",
+                    subtitle = "Locks screen edges to phone angle when Mac Helper is connected",
+                    checked = prefs.airMouseAbsoluteMode,
+                    onCheckedChange = viewModel::setAirMouseAbsoluteMode
+                )
+            }
         }
 
         // ── 2. Physical Volume Button Shortcuts ───────────────────────────

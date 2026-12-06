@@ -207,6 +207,15 @@ class MacCompanionClient @Inject constructor(
         enqueueLine("""{"t":"c"}""")
     }
 
+    /** Moves the macOS cursor to normalized absolute display coordinates [0..1] x [0..1]. */
+    fun sendAbsoluteCursor(x: Float, y: Float) {
+        if (!_isConnected.value) return
+        val cx = x.coerceIn(0f, 1f)
+        val cy = y.coerceIn(0f, 1f)
+        val line = String.format(Locale.US, """{"t":"m","x":%.4f,"y":%.4f}""", cx, cy)
+        enqueueLine(line)
+    }
+
     private fun enqueueLine(line: String) {
         if (!sendQueue.offer(line)) {
             sendQueue.poll()

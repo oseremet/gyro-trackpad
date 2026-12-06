@@ -1,5 +1,6 @@
 package com.btremote.app.sensor
 
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -27,6 +28,17 @@ class AirMouseProcessor {
         var visualY: Float = 0f,
         /** Signed world-horizontal yaw step in radians (> 0 = turning right, < 0 = turning left). */
         var yawDeltaRightRad: Float = 0f
+    )
+
+    data class AbsoluteOutput(
+        var valid: Boolean = false,
+        /** Normalized horizontal screen coordinate clamped to [0, 1] (0 = left, 1 = right). */
+        var x: Float = 0.5f,
+        /** Normalized vertical screen coordinate clamped to [0, 1] (0 = top, 1 = bottom). */
+        var y: Float = 0.5f,
+        /** Signed unclamped coordinates (for testing/diagnostics). */
+        var unclampedX: Float = 0.5f,
+        var unclampedY: Float = 0.5f
     )
 
     // World UP unit vector in device coordinates (default ~30° handheld remote grip)
@@ -70,6 +82,23 @@ class AirMouseProcessor {
     private var stabilizeIsPress = false
     private var stabilizeMovedCounts = 0f
 
+    // Absolute laser-pointer orientation state (virtual laser beam anchored at Center Mouse)
+    private var hasAbsoluteHome = false
+    private var recenterAbsolutePending = true
+    private var homeRightX = 1f
+    private var homeRightY = 0f
+    private var homeFwdX = 0f
+    private var homeFwdY = 1f
+    private var homeLaserDevX = 0f
+    private var homeLaserDevY = 1f
+    private var homeLaserDevZ = 0f
+    private var lastAbsTimestampNs = 0L
+    private val absYawFilter = OneEuroFilter(minCutoff = 1.6f, beta = 12.0f, dCutoff = 1.2f)
+    private val absPitchFilter = OneEuroFilter(minCutoff = 1.6f, beta = 12.0f, dCutoff = 1.2f)
+    private var absFrozenX = 0.5f
+    private var absFrozenY = 0.5f
+    private var absStabilizing = false
+
     fun updateGravity(gx: Float, gy: Float, gz: Float) {
         val norm = sqrt(gx * gx + gy * gy + gz * gz)
         if (norm < 1e-3f || !norm.isFinite()) return
@@ -86,6 +115,10 @@ class AirMouseProcessor {
     fun requestCalibration() {
         yawFilter.reset()
         pitchFilter.reset()
+        absYawFilter.reset()
+        absPitchFilter.reset()
+        recenterAbsolutePending = true
+        absStabilizing = false
         residualX = 0f
         residualY = 0f
         stationaryTimeSec = 0f
@@ -95,6 +128,12 @@ class AirMouseProcessor {
     fun reset() {
         yawFilter.reset()
         pitchFilter.reset()
+        absYawFilter.reset()
+        absPitchFilter.reset()
+        hasAbsoluteHome = false
+        recenterAbsolutePending = true
+        lastAbsTimestampNs = 0L
+        absStabilizing = false
         lastTimestampNs = 0L
         hasPrevRaw = false
         stationaryTimeSec = 0f
@@ -103,6 +142,146 @@ class AirMouseProcessor {
         residualY = 0f
         stabilizeUntilNanos = 0L
         stabilizeMovedCounts = 0f
+    }
+
+    /**
+     * Maps a 3x3 row-major device->world rotation matrix (from TYPE_GAME_ROTATION_VECTOR)
+     * into normalized absolute screen coordinates [0, 1] x [0, 1] relative to the last
+     * Center Mouse orientation.
+     *
+     * Because orientation is tracked continuously even past screen edges, moving outside
+     * the display and returning restores the exact physical center with zero sideways drift.
+     */
+    fun processAbsoluteOrientation(
+        rotMatrix: FloatArray,
+        sensorTimestampNs: Long,
+        sensitivity: Int,
+        invert: Boolean,
+        nowSystemNanos: Long = sensorTimestampNs,
+        lastButtonPressNanos: Long = 0L,
+        lastButtonReleaseNanos: Long = 0L,
+        out: AbsoluteOutput = AbsoluteOutput()
+    ): AbsoluteOutput {
+        out.valid = false
+        if (rotMatrix.size < 9) return out
+        for (i in 0 until 9) {
+            if (!rotMatrix[i].isFinite()) return out
+        }
+
+        updateClickStabilization(nowSystemNanos, lastButtonPressNanos, lastButtonReleaseNanos)
+
+        if (!hasAbsoluteHome || recenterAbsolutePending) {
+            captureAbsoluteHome(rotMatrix)
+            lastAbsTimestampNs = sensorTimestampNs
+            absYawFilter.reset()
+            absPitchFilter.reset()
+            absFrozenX = 0.5f
+            absFrozenY = 0.5f
+            absStabilizing = false
+            out.valid = true
+            out.x = 0.5f
+            out.y = 0.5f
+            out.unclampedX = 0.5f
+            out.unclampedY = 0.5f
+            return out
+        }
+
+        val dtNs = sensorTimestampNs - lastAbsTimestampNs
+        if (dtNs <= 0L) return out
+        lastAbsTimestampNs = sensorTimestampNs
+        val dt = (dtNs * 1e-9f).coerceAtMost(MAX_VALID_DT_SEC)
+
+        // Transform the body-fixed virtual laser beam into current world coordinates: f = R * f_dev
+        val fx = rotMatrix[0] * homeLaserDevX + rotMatrix[1] * homeLaserDevY + rotMatrix[2] * homeLaserDevZ
+        val fy = rotMatrix[3] * homeLaserDevX + rotMatrix[4] * homeLaserDevY + rotMatrix[5] * homeLaserDevZ
+        val fz = rotMatrix[6] * homeLaserDevX + rotMatrix[7] * homeLaserDevY + rotMatrix[8] * homeLaserDevZ
+
+        // Project onto home horizontal-right, horizontal-forward, and world-UP basis
+        val cRight = fx * homeRightX + fy * homeRightY
+        val cFwd = fx * homeFwdX + fy * homeFwdY
+        val cUp = fz
+
+        val rawYawRight = atan2(cRight, cFwd)
+        val rawPitchUp = atan2(cUp, hypot(cRight, cFwd))
+
+        val filteredYaw = absYawFilter.filter(rawYawRight, dt)
+        val filteredPitch = absPitchFilter.filter(rawPitchUp, dt)
+
+        val dir = if (invert) -1f else 1f
+        val halfFovX = computeAbsoluteHalfFovXRad(sensitivity)
+        val halfFovY = halfFovX * ABS_VERTICAL_ASPECT_RATIO
+
+        val unclampedX = 0.5f + dir * (filteredYaw / halfFovX)
+        val unclampedY = 0.5f - dir * (filteredPitch / halfFovY)
+        var x = unclampedX.coerceIn(0f, 1f)
+        var y = unclampedY.coerceIn(0f, 1f)
+
+        // Click stabilization: gently hold cursor steady during tap impact unless user drags
+        if (nowSystemNanos < stabilizeUntilNanos) {
+            if (!absStabilizing) {
+                absStabilizing = true
+                absFrozenX = x
+                absFrozenY = y
+            }
+            val dist = hypot(x - absFrozenX, y - absFrozenY)
+            if (stabilizeIsPress && dist >= ABS_DRAG_BREAKOUT_NORM) {
+                stabilizeUntilNanos = 0L
+                absStabilizing = false
+            } else {
+                val damp = if (stabilizeIsPress) PRESS_DAMP_FACTOR else RELEASE_DAMP_FACTOR
+                x = absFrozenX + (x - absFrozenX) * damp
+                y = absFrozenY + (y - absFrozenY) * damp
+            }
+        } else {
+            absStabilizing = false
+            absFrozenX = x
+            absFrozenY = y
+        }
+
+        out.valid = true
+        out.x = x
+        out.y = y
+        out.unclampedX = unclampedX
+        out.unclampedY = unclampedY
+        return out
+    }
+
+    private fun captureAbsoluteHome(rotMatrix: FloatArray) {
+        // Horizontal-right vector in world coordinates from device +X (column 0 of R)
+        var rx = rotMatrix[0]
+        var ry = rotMatrix[3]
+        var rLen = hypot(rx, ry)
+        if (rLen < RIGHT_AXIS_MIN_NORM) {
+            // Fallback if device was rolled ~90° sideways: use device +Y or default East
+            rx = -rotMatrix[4]
+            ry = rotMatrix[1]
+            rLen = hypot(rx, ry)
+        }
+        if (rLen > 1e-4f) {
+            homeRightX = rx / rLen
+            homeRightY = ry / rLen
+        } else {
+            homeRightX = 1f
+            homeRightY = 0f
+        }
+        // Horizontal-forward = worldUp(0,0,1) x homeRight = (-homeRightY, homeRightX, 0)
+        homeFwdX = -homeRightY
+        homeFwdY = homeRightX
+
+        // Virtual laser beam in device body coordinates: f_dev = R^T * homeFwd
+        homeLaserDevX = rotMatrix[0] * homeFwdX + rotMatrix[3] * homeFwdY
+        homeLaserDevY = rotMatrix[1] * homeFwdX + rotMatrix[4] * homeFwdY
+        homeLaserDevZ = rotMatrix[2] * homeFwdX + rotMatrix[5] * homeFwdY
+        val fLen = sqrt(homeLaserDevX * homeLaserDevX + homeLaserDevY * homeLaserDevY + homeLaserDevZ * homeLaserDevZ)
+        if (fLen > 1e-4f) {
+            homeLaserDevX /= fLen
+            homeLaserDevY /= fLen
+            homeLaserDevZ /= fLen
+        } else {
+            homeLaserDevX = 0f; homeLaserDevY = 1f; homeLaserDevZ = 0f
+        }
+        hasAbsoluteHome = true
+        recenterAbsolutePending = false
     }
 
     /**
@@ -358,6 +537,20 @@ class AirMouseProcessor {
         internal const val RELEASE_DAMP_FACTOR = 0.20f
 
         private const val VISUAL_SCALE = 18f
+
+        // Absolute laser-pointer mode constants
+        private const val ABS_VERTICAL_ASPECT_RATIO = 0.625f // 16:10 display aspect ratio
+        private const val ABS_DRAG_BREAKOUT_NORM = 0.015f
+
+        /**
+         * Maps sensitivity (1..20) to horizontal half-FOV in radians for absolute laser-pointer mode.
+         * Default sensitivity 8 -> ~19.2° half-FOV (~38.4° full left-to-right sweep).
+         */
+        fun computeAbsoluteHalfFovXRad(sensitivity: Int): Float {
+            val s = sensitivity.coerceIn(1, 20)
+            val halfDeg = (192.0 / (s + 2.0)).coerceIn(8.0, 65.0)
+            return Math.toRadians(halfDeg).toFloat()
+        }
 
         /**
          * Smooth velocity-adaptive pointer acceleration multiplier:

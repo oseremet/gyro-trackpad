@@ -253,4 +253,112 @@ class AirMouseProcessorTests {
         }
         assertTrue("Intentional drag should break out of stabilization (> 40), got $dragDx", dragDx > 40)
     }
+
+    private fun rotZ(angleRad: Float): FloatArray {
+        val c = kotlin.math.cos(angleRad)
+        val s = kotlin.math.sin(angleRad)
+        return floatArrayOf(
+            c, -s, 0f,
+            s, c, 0f,
+            0f, 0f, 1f
+        )
+    }
+
+    private fun rotX(angleRad: Float): FloatArray {
+        val c = kotlin.math.cos(angleRad)
+        val s = kotlin.math.sin(angleRad)
+        return floatArrayOf(
+            1f, 0f, 0f,
+            0f, c, -s,
+            0f, s, c
+        )
+    }
+
+    private fun rotY(angleRad: Float): FloatArray {
+        val c = kotlin.math.cos(angleRad)
+        val s = kotlin.math.sin(angleRad)
+        return floatArrayOf(
+            c, 0f, s,
+            0f, 1f, 0f,
+            -s, 0f, c
+        )
+    }
+
+    private fun matMul(a: FloatArray, b: FloatArray): FloatArray {
+        val r = FloatArray(9)
+        for (row in 0 until 3) {
+            for (col in 0 until 3) {
+                r[row * 3 + col] =
+                    a[row * 3 + 0] * b[0 * 3 + col] +
+                    a[row * 3 + 1] * b[1 * 3 + col] +
+                    a[row * 3 + 2] * b[2 * 3 + col]
+            }
+        }
+        return r
+    }
+
+    @Test
+    fun absoluteModeOvershootAndReturnRestoresExactCenter() {
+        val p = AirMouseProcessor()
+        val out = AirMouseProcessor.AbsoluteOutput()
+        val dtNs = 8_000_000L // 125 Hz
+        var t = 1_000_000_000L
+
+        // Anchor home at flat identity orientation
+        val home = rotZ(0f)
+        p.processAbsoluteOrientation(home, t, sensitivity = 8, invert = false, out = out)
+        assertTrue(out.valid)
+        assertEquals(0.5f, out.x, 1e-4f)
+        assertEquals(0.5f, out.y, 1e-4f)
+
+        // Rotate far past the right screen edge (+40° clockwise = -40° around +Z)
+        val overshootRight = rotZ(Math.toRadians(-40.0).toFloat())
+        for (i in 1..60) {
+            t += dtNs
+            p.processAbsoluteOrientation(overshootRight, t, sensitivity = 8, invert = false, out = out)
+        }
+        assertEquals("Cursor should clamp at right edge (1.0)", 1.0f, out.x, 1e-4f)
+        assertTrue("Unclamped X should track past screen edge (> 1.5), got ${out.unclampedX}", out.unclampedX > 1.5f)
+        assertEquals(0.5f, out.y, 0.02f)
+
+        // Return to exact home (0°) — must land back at 0.5, NOT shifted sideways!
+        for (i in 1..120) {
+            t += dtNs
+            p.processAbsoluteOrientation(home, t, sensitivity = 8, invert = false, out = out)
+        }
+        assertEquals("Returning from overshoot must restore exact center X", 0.5f, out.x, 0.01f)
+        assertEquals("Returning from overshoot must restore exact center Y", 0.5f, out.y, 0.01f)
+    }
+
+    @Test
+    fun absoluteModePitchAndRollInvarianceAndUprightHold() {
+        val p = AirMouseProcessor()
+        val out = AirMouseProcessor.AbsoluteOutput()
+        val dtNs = 8_000_000L
+        var t = 1_000_000_000L
+
+        // Start held completely upright (90° around X so rear camera points forward)
+        val uprightHome = rotX(Math.toRadians(90.0).toFloat())
+        p.processAbsoluteOrientation(uprightHome, t, sensitivity = 8, invert = false, out = out)
+        assertEquals(0.5f, out.x, 1e-4f)
+        assertEquals(0.5f, out.y, 1e-4f)
+
+        // Pure roll around the pointing axis (world Y) -> zero cursor movement
+        val rolled = matMul(rotY(Math.toRadians(35.0).toFloat()), uprightHome)
+        for (i in 1..60) {
+            t += dtNs
+            p.processAbsoluteOrientation(rolled, t, sensitivity = 8, invert = false, out = out)
+        }
+        assertEquals("Pure roll should not move X", 0.5f, out.x, 0.01f)
+        assertEquals("Pure roll should not move Y", 0.5f, out.y, 0.01f)
+
+        // Pitch up by 6° around world X -> Y must move up (< 0.5)
+        val pitchedUp = matMul(rotX(Math.toRadians(6.0).toFloat()), uprightHome)
+        for (i in 1..80) {
+            t += dtNs
+            p.processAbsoluteOrientation(pitchedUp, t, sensitivity = 8, invert = false, out = out)
+        }
+        assertTrue("Pitching up should move cursor upward (y < 0.35), got ${out.y}", out.y < 0.35f)
+        assertEquals("Pitching up should not shift X", 0.5f, out.x, 0.01f)
+    }
 }

@@ -7,12 +7,14 @@ import Network
 // MARK: - Protocol Models
 
 private struct IncomingPacket: Decodable {
-    let t: String        // "s" = scroll, "p" = ping, "c" = center cursor on largest/TV display
+    let t: String        // "s" = scroll, "p" = ping, "c" = center cursor, "m" = absolute cursor move
     let p: String?       // "b" began, "c" changed, "e" ended, "x" cancel
     let dx: Double?
     let dy: Double?
     let vx: Double?
     let vy: Double?
+    let x: Double?
+    let y: Double?
 }
 
 // MARK: - Native Trackpad Scroll Engine (120 Hz CGEvent)
@@ -254,6 +256,7 @@ final class LinkpadBridgeServer: @unchecked Sendable {
     var autoKeyboardFocusEnabled: Bool = true
     var onClientCountChanged: (@Sendable (Int) -> Void)?
     var onCenterCursorRequested: (@Sendable () -> Void)?
+    var onAbsoluteMoveRequested: (@Sendable (Double, Double) -> Void)?
 
     init(scroller: NativeTrackpadScroller) {
         self.scroller = scroller
@@ -406,6 +409,10 @@ final class LinkpadBridgeServer: @unchecked Sendable {
             sendJSON("{\"t\":\"pong\"}\n", to: conn)
         case "c":
             onCenterCursorRequested?()
+        case "m":
+            if let x = packet.x, let y = packet.y {
+                onAbsoluteMoveRequested?(x, y)
+            }
         default:
             break
         }
@@ -469,6 +476,8 @@ final class CursorLocatorManager {
     private var beaconHideTask: DispatchWorkItem?
     private var mouseMonitor: Any?
     private var isWarping = false
+    private var cachedBounds: CGRect?
+    private var cachedBoundsTime: CFAbsoluteTime = 0
 
     var lockCursorToLargestDisplay: Bool = false {
         didSet { updateMouseMonitor() }
@@ -505,6 +514,8 @@ final class CursorLocatorManager {
     /// Warps the cursor to the center of the largest (TV / main) display and flashes a subtle finder ring.
     func centerCursorOnPreferredDisplay() {
         guard let target = preferredDisplay() else { return }
+        cachedBounds = target.cgBounds
+        cachedBoundsTime = CFAbsoluteTimeGetCurrent()
         let cgCenter = CGPoint(x: target.cgBounds.midX, y: target.cgBounds.midY)
 
         isWarping = true
@@ -517,6 +528,49 @@ final class CursorLocatorManager {
         isWarping = false
 
         showBeacon(atAppKitCenter: NSPoint(x: target.screen.frame.midX, y: target.screen.frame.midY))
+    }
+
+    /// Moves the cursor to normalized [0..1] x [0..1] coordinates on the largest (TV / main) display.
+    func moveCursorAbsolute(normalizedX: Double, normalizedY: Double) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let bounds: CGRect
+        if let cached = cachedBounds, (now - cachedBoundsTime) < 2.0 {
+            bounds = cached
+        } else if let target = preferredDisplay() {
+            cachedBounds = target.cgBounds
+            cachedBoundsTime = now
+            bounds = target.cgBounds
+        } else {
+            return
+        }
+
+        let nx = min(max(normalizedX, 0.0), 1.0)
+        let ny = min(max(normalizedY, 0.0), 1.0)
+        let pt = CGPoint(
+            x: bounds.minX + nx * max(0.0, bounds.width - 1.0),
+            y: bounds.minY + ny * max(0.0, bounds.height - 1.0)
+        )
+
+        let leftDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        let rightDown = CGEventSource.buttonState(.combinedSessionState, button: .right)
+        let mouseType: CGEventType
+        let button: CGMouseButton
+        if leftDown {
+            mouseType = .leftMouseDragged
+            button = .left
+        } else if rightDown {
+            mouseType = .rightMouseDragged
+            button = .right
+        } else {
+            mouseType = .mouseMoved
+            button = .left
+        }
+
+        isWarping = true
+        if let ev = CGEvent(mouseEventSource: nil, mouseType: mouseType, mouseCursorPosition: pt, mouseButton: button) {
+            ev.post(tap: .cghidEventTap)
+        }
+        isWarping = false
     }
 
     private func showBeacon(atAppKitCenter center: NSPoint) {
@@ -732,6 +786,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server.onCenterCursorRequested = { [weak self] in
             DispatchQueue.main.async {
                 self?.cursorLocator.centerCursorOnPreferredDisplay()
+            }
+        }
+        server.onAbsoluteMoveRequested = { [weak self] x, y in
+            DispatchQueue.main.async {
+                self?.cursorLocator.moveCursorAbsolute(normalizedX: x, normalizedY: y)
             }
         }
         server.start()

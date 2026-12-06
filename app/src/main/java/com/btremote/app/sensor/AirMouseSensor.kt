@@ -33,6 +33,7 @@ class AirMouseSensor @Inject constructor(
 
     fun isAvailable(): Boolean = gyro != null
     fun isGameModeAvailable(): Boolean = gyro != null && (gravity != null || gameRotVec != null)
+    fun isAbsoluteModeAvailable(): Boolean = gameRotVec != null
 
     class Session internal constructor(
         private val sensorManager: SensorManager,
@@ -71,17 +72,20 @@ class AirMouseSensor @Inject constructor(
         sensitivity: Int,
         invert: Boolean,
         gravityCompensated: Boolean,
+        absoluteTracking: Boolean = false,
         lastButtonPressNanosProvider: () -> Long,
         lastButtonReleaseNanosProvider: () -> Long,
+        onAbsolutePosition: (x: Float, y: Float) -> Unit = { _, _ -> },
         onMotion: (dx: Int, dy: Int, visualX: Float, visualY: Float, yawDeltaRightRad: Float) -> Unit
     ): Session? {
         val sm = sensorManager ?: return null
         val gyroSensor = gyro ?: return null
 
         val useGravity = gravityCompensated && (gameRotVec != null || gravity != null)
-        val useGameRotVec = useGravity && gameRotVec != null
+        val useGameRotVec = (useGravity || absoluteTracking) && gameRotVec != null
         val processor = AirMouseProcessor()
         val output = AirMouseProcessor.Output()
+        val absOutput = AirMouseProcessor.AbsoluteOutput()
         val rotMatrix = FloatArray(9)
 
         val thread = HandlerThread("AirMouseSensorThread", Process.THREAD_PRIORITY_URGENT_DISPLAY)
@@ -99,6 +103,21 @@ class AirMouseSensor @Inject constructor(
                             // Row 3 of R (device->world) is world UP (0,0,1) expressed in device frame.
                             // 6-DOF gyro+accel fusion stays rock-solid across upright, flat, and tilted holds.
                             processor.updateWorldUp(rotMatrix[6], rotMatrix[7], rotMatrix[8])
+                            if (absoluteTracking) {
+                                processor.processAbsoluteOrientation(
+                                    rotMatrix = rotMatrix,
+                                    sensorTimestampNs = event.timestamp,
+                                    sensitivity = session.sensitivity,
+                                    invert = session.invert,
+                                    nowSystemNanos = System.nanoTime(),
+                                    lastButtonPressNanos = lastButtonPressNanosProvider(),
+                                    lastButtonReleaseNanos = lastButtonReleaseNanosProvider(),
+                                    out = absOutput
+                                )
+                                if (absOutput.valid) {
+                                    onAbsolutePosition(absOutput.x, absOutput.y)
+                                }
+                            }
                         }
                     }
                     Sensor.TYPE_GRAVITY -> {
@@ -149,7 +168,7 @@ class AirMouseSensor @Inject constructor(
             return null
         }
 
-        if (useGravity) {
+        if (useGravity || useGameRotVec) {
             val orientationSensor = if (useGameRotVec) gameRotVec else gravity
             if (orientationSensor != null) {
                 sm.registerListener(

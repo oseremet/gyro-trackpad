@@ -35,6 +35,7 @@ class SettingsViewModel @Inject constructor(
 
     /** Returns true if the device has TYPE_GAME_ROTATION_VECTOR sensor. */
     fun isGameModeAvailable(): Boolean = airMouseController.isGameModeAvailable
+    fun isAbsoluteModeAvailable(): Boolean = airMouseController.isAbsoluteModeAvailable
 
     fun setPointerSpeed(v: Int) = viewModelScope.launch { prefs.setPointerSpeed(v) }
     fun setScrollSpeed(v: Int) = viewModelScope.launch { prefs.setScrollSpeed(v) }
@@ -68,6 +69,7 @@ class SettingsViewModel @Inject constructor(
     fun setAirMouseShowMiddle(v: Boolean) = viewModelScope.launch { prefs.setAirMouseShowMiddle(v) }
     fun setAirMouseShowReset(v: Boolean) = viewModelScope.launch { prefs.setAirMouseShowReset(v) }
     fun setAirMouseGameMode(v: Boolean) = viewModelScope.launch { prefs.setAirMouseGameMode(v) }
+    fun setAirMouseAbsoluteMode(v: Boolean) = viewModelScope.launch { prefs.setAirMouseAbsoluteMode(v) }
     fun setTargetOs(v: String) = viewModelScope.launch { prefs.setTargetOs(v) }
     fun setBackgroundServiceNotification(v: Boolean) = viewModelScope.launch { prefs.setBackgroundServiceNotification(v) }
 

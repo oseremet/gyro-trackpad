@@ -72,6 +72,8 @@ data class AppPreferences(
     val airMouseShowReset: Boolean,
     /** True = use TYPE_GAME_ROTATION_VECTOR (drift-free). False = raw gyroscope. */
     val airMouseGameMode: Boolean,
+    /** True = map absolute phone orientation to screen coordinates when Mac Helper is connected. */
+    val airMouseAbsoluteMode: Boolean,
     val scrollBarPosition: String,
     val mouseButtonLayout: String,
     val mouseButtonsPosition: String,
@@ -132,6 +134,7 @@ data class AppPreferences(
             airMouseShowMiddle = false,
             airMouseShowReset = false,
             airMouseGameMode = true,
+            airMouseAbsoluteMode = true,
             scrollBarPosition = "right",
             mouseButtonLayout = "left_right",
             mouseButtonsPosition = "bottom",
@@ -181,6 +184,7 @@ class PreferencesRepository @Inject constructor(
         val AIR_MOUSE_SHOW_MIDDLE  = booleanPreferencesKey("air_mouse_show_middle")
         val AIR_MOUSE_SHOW_RESET   = booleanPreferencesKey("air_mouse_show_reset")
         val AIR_MOUSE_GAME_MODE    = booleanPreferencesKey("air_mouse_game_mode")
+        val AIR_MOUSE_ABSOLUTE_MODE = booleanPreferencesKey("air_mouse_absolute_mode")
         val SCROLL_BAR_POSITION    = stringPreferencesKey("scroll_bar_position")
         val MOUSE_BUTTON_LAYOUT    = stringPreferencesKey("mouse_button_layout")
         val MOUSE_BUTTONS_POSITION = stringPreferencesKey("mouse_buttons_position")
@@ -224,6 +228,7 @@ class PreferencesRepository @Inject constructor(
         airMouseShowMiddle        = this[Keys.AIR_MOUSE_SHOW_MIDDLE] ?: false,
         airMouseShowReset         = this[Keys.AIR_MOUSE_SHOW_RESET] ?: false,
         airMouseGameMode          = this[Keys.AIR_MOUSE_GAME_MODE] ?: true,
+        airMouseAbsoluteMode      = this[Keys.AIR_MOUSE_ABSOLUTE_MODE] ?: true,
         scrollBarPosition         = this[Keys.SCROLL_BAR_POSITION] ?: "right",
         mouseButtonLayout         = this[Keys.MOUSE_BUTTON_LAYOUT] ?: "left_right",
         mouseButtonsPosition      = this[Keys.MOUSE_BUTTONS_POSITION] ?: "bottom",
@@ -264,6 +269,7 @@ class PreferencesRepository @Inject constructor(
     suspend fun setAirMouseShowMiddle(value: Boolean) = dataStore.edit { it[Keys.AIR_MOUSE_SHOW_MIDDLE] = value }
     suspend fun setAirMouseShowReset(value: Boolean)  = dataStore.edit { it[Keys.AIR_MOUSE_SHOW_RESET] = value }
     suspend fun setAirMouseGameMode(value: Boolean)   = dataStore.edit { it[Keys.AIR_MOUSE_GAME_MODE] = value }
+    suspend fun setAirMouseAbsoluteMode(value: Boolean) = dataStore.edit { it[Keys.AIR_MOUSE_ABSOLUTE_MODE] = value }
     suspend fun setScrollBarPosition(value: String)   = dataStore.edit { it[Keys.SCROLL_BAR_POSITION] = value }
     suspend fun setMouseButtonLayout(value: String)   = dataStore.edit { it[Keys.MOUSE_BUTTON_LAYOUT] = value }
     suspend fun setMouseButtonsPosition(value: String)= dataStore.edit { it[Keys.MOUSE_BUTTONS_POSITION] = value }
