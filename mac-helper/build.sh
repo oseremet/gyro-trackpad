@@ -50,8 +50,12 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>1.2.0</string>
     <key>CFBundleExecutable</key>
     <string>LinkpadHelper</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -66,6 +70,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF
+
+printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 SWIFT_FLAGS=(
     -O

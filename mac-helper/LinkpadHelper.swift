@@ -247,7 +247,7 @@ final class LinkpadBridgeServer: @unchecked Sendable {
     private var browser: NWBrowser?
     private var outboundEndpoints: [NWEndpoint: ObjectIdentifier] = [:]
     private var clients: [ObjectIdentifier: NWConnection] = [:]
-    private var buffers: [ObjectIdentifier: Data] = [:]
+    private var buffers: [ObjectIdentifier: [UInt8]] = [:]
     private var focusTimer: DispatchSourceTimer?
     private var lastFocusedState: Bool = false
 
@@ -330,7 +330,7 @@ final class LinkpadBridgeServer: @unchecked Sendable {
     private func attachConnection(_ conn: NWConnection, endpoint: NWEndpoint?) {
         let id = ObjectIdentifier(conn)
         clients[id] = conn
-        buffers[id] = Data()
+        buffers[id] = []
         if let ep = endpoint {
             outboundEndpoints[ep] = id
         }
@@ -371,12 +371,23 @@ final class LinkpadBridgeServer: @unchecked Sendable {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data = data, !data.isEmpty {
-                var buf = self.buffers[id] ?? Data()
-                buf.append(data)
-                while let nlIndex = buf.firstIndex(of: 0x0A) {
-                    let line = buf.subdata(in: 0..<nlIndex)
-                    buf.removeSubrange(0...nlIndex)
-                    self.handleLine(line, from: conn)
+                var buf = self.buffers[id] ?? []
+                let nsData = data as NSData
+                let ptr = nsData.bytes.assumingMemoryBound(to: UInt8.self)
+                buf.append(contentsOf: UnsafeBufferPointer(start: ptr, count: nsData.length))
+                var scanStart = 0
+                for idx in 0..<buf.count {
+                    if buf[idx] == 0x0A {
+                        if idx > scanStart {
+                            let lineBytes = Array(buf[scanStart..<idx])
+                            let lineData = NSData(bytes: lineBytes, length: lineBytes.count) as Data
+                            self.handleLine(lineData, from: conn)
+                        }
+                        scanStart = idx + 1
+                    }
+                }
+                if scanStart > 0 {
+                    buf = scanStart < buf.count ? Array(buf[scanStart..<buf.count]) : []
                 }
                 self.buffers[id] = buf
             }
@@ -575,7 +586,7 @@ final class CursorLocatorManager {
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
         ) { [weak self] _ in
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 self?.clampCursorToLargestDisplayIfNeeded()
             }
         }
@@ -742,7 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             promptAccessibilityOnce()
         }
         axPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 self?.updateStatusUI()
             }
         }

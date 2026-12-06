@@ -87,11 +87,40 @@ if [ "$DO_MAC" = true ]; then
 
         if [ "$CREATE_PACKAGE" = true ]; then
             MAC_ZIP="$DIST_DIR/LinkpadHelper-v${VERSION_NAME}-macOS-universal.zip"
-            rm -f "$MAC_ZIP"
+            MAC_DMG="$DIST_DIR/LinkpadHelper-v${VERSION_NAME}-macOS-universal.dmg"
+            rm -f "$MAC_ZIP" "$MAC_DMG"
             # Strip host-specific xattrs and omit __MACOSX AppleDouble files so shared zips open cleanly
             xattr -cr "$REPO_ROOT/mac-helper/LinkpadHelper.app" 2>/dev/null || true
             ditto -c -k --norsrc --keepParent "$REPO_ROOT/mac-helper/LinkpadHelper.app" "$MAC_ZIP"
             echo "Packaged macOS zip: $MAC_ZIP"
+
+            # Also build a friend-friendly .dmg (preserves permissions across WhatsApp/Drive/etc.
+            # and includes a one-click Install script that clears macOS download quarantine)
+            DMG_STAGE="$(mktemp -d)"
+            cp -R "$REPO_ROOT/mac-helper/LinkpadHelper.app" "$DMG_STAGE/"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            cat > "$DMG_STAGE/Install LinkpadHelper.command" << 'INST'
+#!/usr/bin/env bash
+set -euo pipefail
+SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEST="/Applications/LinkpadHelper.app"
+echo "Installing LinkpadHelper to $DEST..."
+pkill -x LinkpadHelper 2>/dev/null || true
+sleep 0.3
+rm -rf "$DEST"
+cp -R "$SRC_DIR/LinkpadHelper.app" "$DEST"
+chmod +x "$DEST/Contents/MacOS/LinkpadHelper"
+xattr -cr "$DEST" 2>/dev/null || true
+codesign --force --deep --sign - --identifier "com.btremote.linkpad.helper" "$DEST" 2>/dev/null || true
+echo "Launching LinkpadHelper..."
+open "$DEST"
+echo "Done! Check the menu bar icon (⚠) to grant Accessibility access."
+INST
+            chmod +x "$DMG_STAGE/Install LinkpadHelper.command"
+            xattr -cr "$DMG_STAGE" 2>/dev/null || true
+            hdiutil create -volname "LinkpadHelper" -srcfolder "$DMG_STAGE" -ov -format UDZO "$MAC_DMG" >/dev/null
+            rm -rf "$DMG_STAGE"
+            echo "Packaged macOS dmg: $MAC_DMG"
         fi
 
         if [ "$INSTALL_LOGIN_ITEM" = true ]; then
