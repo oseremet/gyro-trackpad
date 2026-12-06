@@ -158,7 +158,10 @@ fi
 
 # ── 2. Android App (Build + ADB Install) ─────────────────────────────────────
 ANDROID_INSTALLED=false
+ANDROID_SKIPPED=false
+ANDROID_SKIP_REASON=""
 ANDROID_PKG="com.btremote.app"
+APK_PATH=""
 if [ "$DO_ANDROID" = true ]; then
     echo ""
     # Auto-detect JDK 17+ (helps fresh machines where Android Studio's JBR or Homebrew JDK isn't in PATH)
@@ -172,10 +175,6 @@ if [ "$DO_ANDROID" = true ]; then
     if ! command -v java >/dev/null 2>&1 && [ -n "${JAVA_HOME:-}" ]; then
         export PATH="$JAVA_HOME/bin:$PATH"
     fi
-    if ! command -v java >/dev/null 2>&1; then
-        echo "Error: JDK 17+ not found. Install it first (e.g. 'brew install openjdk@17' or Android Studio)." >&2
-        exit 1
-    fi
 
     # Auto-detect Android SDK when ANDROID_HOME / local.properties aren't configured yet
     if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
@@ -186,53 +185,66 @@ if [ "$DO_ANDROID" = true ]; then
         fi
     fi
     SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-    if [ -z "$SDK_DIR" ] && [ ! -f "$REPO_ROOT/local.properties" ]; then
-        echo "Error: Android SDK not found. Set ANDROID_HOME or install Android Studio / command-line tools:" >&2
-        echo "       brew install --cask android-commandlinetools" >&2
-        exit 1
-    fi
-    ADB_BIN="$(command -v adb 2>/dev/null || true)"
-    if [ -z "$ADB_BIN" ] && [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/platform-tools/adb" ]; then
-        ADB_BIN="$SDK_DIR/platform-tools/adb"
+
+    if ! command -v java >/dev/null 2>&1; then
+        ANDROID_SKIPPED=true
+        ANDROID_SKIP_REASON="JDK 17+ not found (install via 'brew install openjdk@17' or Android Studio)"
+    elif [ -z "$SDK_DIR" ] && [ ! -f "$REPO_ROOT/local.properties" ]; then
+        ANDROID_SKIPPED=true
+        ANDROID_SKIP_REASON="Android SDK not found (set ANDROID_HOME or install Android Studio / 'brew install --cask android-commandlinetools')"
     fi
 
-    if [ "$BUILD_MODE" = "debug" ]; then
-        ANDROID_PKG="com.btremote.app.debug"
-        echo "[2/2] Building Android debug APK ($ANDROID_PKG)..."
-        (cd "$REPO_ROOT" && ./gradlew :app:assembleDebug)
-        APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-    else
-        echo "[2/2] Building Android Release APK ($ANDROID_PKG · R8 + 120 FPS)..."
-        (cd "$REPO_ROOT" && ./gradlew :app:assembleRelease)
-        APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release.apk"
-    fi
-    echo "APK ready: $APK_PATH"
-
-    if [ "$CREATE_PACKAGE" = true ]; then
-        OUT_APK="$DIST_DIR/GyroTrackpad-v${VERSION_NAME}-android.apk"
-        cp "$APK_PATH" "$OUT_APK"
-        echo "Packaged Android APK: $OUT_APK"
-    fi
-
-    if [ -n "$ADB_BIN" ]; then
-        DEVICE_SERIAL="$("$ADB_BIN" devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')"
-        if [ -n "$DEVICE_SERIAL" ]; then
-            echo "Installing APK to ADB device $DEVICE_SERIAL..."
-            "$ADB_BIN" -s "$DEVICE_SERIAL" install -r "$APK_PATH"
-            if [ "$BUILD_MODE" = "release" ]; then
-                echo "Compiling native ARM64 AOT profile on device..."
-                "$ADB_BIN" -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f "$ANDROID_PKG" >/dev/null 2>&1 || true
-            fi
-            # Optional USB bridge fallback while cable is plugged in
-            "$ADB_BIN" -s "$DEVICE_SERIAL" reverse tcp:19847 tcp:19847 >/dev/null 2>&1 || true
-            ANDROID_INSTALLED=true
-            echo "Installed $ANDROID_PKG on $DEVICE_SERIAL (USB reverse port 19847 configured)."
-        else
-            echo "No authorized ADB device detected — skipping automatic install."
-            echo "Connect phone with USB debugging and run: adb install -r \"$APK_PATH\""
+    if [ "$ANDROID_SKIPPED" = true ]; then
+        if [ "$DO_MAC" = false ]; then
+            echo "Error: $ANDROID_SKIP_REASON" >&2
+            exit 1
         fi
+        echo "[2/2] Skipping Android APK build: $ANDROID_SKIP_REASON"
+        echo "      macOS LinkpadHelper.app is ready. Install the prebuilt APK on your phone, or install Android SDK and re-run './setup.sh --android-only'."
     else
-        echo "adb not found in PATH — install manually: $APK_PATH"
+        ADB_BIN="$(command -v adb 2>/dev/null || true)"
+        if [ -z "$ADB_BIN" ] && [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/platform-tools/adb" ]; then
+            ADB_BIN="$SDK_DIR/platform-tools/adb"
+        fi
+
+        if [ "$BUILD_MODE" = "debug" ]; then
+            ANDROID_PKG="com.btremote.app.debug"
+            echo "[2/2] Building Android debug APK ($ANDROID_PKG)..."
+            (cd "$REPO_ROOT" && ./gradlew :app:assembleDebug)
+            APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+        else
+            echo "[2/2] Building Android Release APK ($ANDROID_PKG · R8 + 120 FPS)..."
+            (cd "$REPO_ROOT" && ./gradlew :app:assembleRelease)
+            APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release.apk"
+        fi
+        echo "APK ready: $APK_PATH"
+
+        if [ "$CREATE_PACKAGE" = true ]; then
+            OUT_APK="$DIST_DIR/GyroTrackpad-v${VERSION_NAME}-android.apk"
+            cp "$APK_PATH" "$OUT_APK"
+            echo "Packaged Android APK: $OUT_APK"
+        fi
+
+        if [ -n "$ADB_BIN" ]; then
+            DEVICE_SERIAL="$("$ADB_BIN" devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')"
+            if [ -n "$DEVICE_SERIAL" ]; then
+                echo "Installing APK to ADB device $DEVICE_SERIAL..."
+                "$ADB_BIN" -s "$DEVICE_SERIAL" install -r "$APK_PATH"
+                if [ "$BUILD_MODE" = "release" ]; then
+                    echo "Compiling native ARM64 AOT profile on device..."
+                    "$ADB_BIN" -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f "$ANDROID_PKG" >/dev/null 2>&1 || true
+                fi
+                # Optional USB bridge fallback while cable is plugged in
+                "$ADB_BIN" -s "$DEVICE_SERIAL" reverse tcp:19847 tcp:19847 >/dev/null 2>&1 || true
+                ANDROID_INSTALLED=true
+                echo "Installed $ANDROID_PKG on $DEVICE_SERIAL (USB reverse port 19847 configured)."
+            else
+                echo "No authorized ADB device detected — skipping automatic install."
+                echo "Connect phone with USB debugging and run: adb install -r \"$APK_PATH\""
+            fi
+        else
+            echo "adb not found in PATH — install manually: $APK_PATH"
+        fi
     fi
 fi
 
@@ -247,12 +259,15 @@ if [ "$CREATE_PACKAGE" = true ]; then
     echo ""
 fi
 if [ "$DO_ANDROID" = true ]; then
-    if [ "$ANDROID_INSTALLED" = true ]; then
+    if [ "$ANDROID_SKIPPED" = true ]; then
+        echo " [Android] Build skipped ($ANDROID_SKIP_REASON)."
+        echo "           Use the prebuilt GyroTrackpad APK on your phone, or install Android SDK and run './setup.sh --android-only'."
+    elif [ "$ANDROID_INSTALLED" = true ]; then
         echo " [Android] Installed: $ANDROID_PKG"
     else
         echo " [Android] Install $APK_PATH on your phone."
     fi
-    echo "   1. Open Linkpad and allow Bluetooth permissions (Nearby devices)."
+    echo "   1. Open Gyro Trackpad and allow Bluetooth permissions (Nearby devices)."
     echo "   2. Go to Connect -> Scan -> pair with your Mac/PC/TV."
     echo "   3. GrapheneOS / privacy ROMs only: App Info -> Permissions -> enable Network"
     echo "      (required for Wi-Fi Mac Helper native 120Hz scroll & Auto-Keyboard)."
