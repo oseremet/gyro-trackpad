@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Gyro Trackpad</string>
+    <string name="channel_name">Gyro Trackpad Service</string>
+    <string name="channel_description">Active connection to remote device</string>
+    <string name="notification_title">Gyro Trackpad</string>
+    <string name="notification_text_disconnected">Ready to connect</string>
+    <string name="notification_text_connected">Connected to %1$s</string>
+</resources>
